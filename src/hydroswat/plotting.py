@@ -1,262 +1,228 @@
 """
 Visualization module for SWAT model outputs.
 
-Implements time series plots, flow duration curves, and mean annual
-cycle visualizations for model evaluation.
+Matches the R hydroSWAT API:
+  plot_timeseries(data, x_label, y_label, show_legend)
+  plot_fdc(data, exceedance_thresholds, x_label, y_label, epsilon_value, show_legend)
+  plot_mean_annual_cycle(data, water_year, water_year_start, x_label, y_label, show_legend)
 """
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-import seaborn as sns
-
-from hydroswat.metrics import flow_duration_curve
 
 
-def plot_timeseries(simulated, observed, dates=None, title=None,
-                    xlabel='Date', ylabel='Streamflow',
-                    sim_label='Simulated', obs_label='Observed',
-                    figsize=(12, 5), style='default',
-                    save_path=None):
+def _prepare_data(data):
+    """Convert various data formats to DataFrame with date/value/source columns."""
+    if isinstance(data, pd.DataFrame):
+        df = data.copy()
+        if 'date' not in df.columns and 'Date' in df.columns:
+            df = df.rename(columns={'Date': 'date'})
+        if 'value' not in df.columns and 'Value' in df.columns:
+            df = df.rename(columns={'Value': 'value'})
+        if 'source' not in df.columns and 'Source' in df.columns:
+            df = df.rename(columns={'Source': 'source'})
+        if 'date' in df.columns:
+            df['date'] = pd.to_datetime(df['date'])
+        return df
+    return data
+
+
+def plot_timeseries(data, x_label="Time", y_label="Q [m3/s]", show_legend=True):
     """
-    Plot time series of simulated and observed data.
+    Plot time series of observed and simulated data.
+
+    Matches R: plot_timeseries(data, x_label, y_label, show_legend)
 
     Parameters
     ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-    dates : array-like, optional
-        Date values for x-axis. If None, uses integer indices.
-    title : str, optional
-        Plot title.
-    xlabel : str
+    data : DataFrame
+        Must have columns: date, value, source (obs/sim).
+    x_label : str
+        X-axis label. Default: "Time".
+    y_label : str
+        Y-axis label. Default: "Q [m3/s]".
+    show_legend : bool
+        Show legend. Default: True.
+
+    Returns
+    -------
+    Figure
+        Matplotlib figure object.
+    """
+    df = _prepare_data(data)
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("data must be a DataFrame with date, value, source columns")
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+
+    sources = df['source'].unique() if 'source' in df.columns else ['observed', 'simulated']
+    colors = {'observed': '#1f77b4', 'simulated': '#d62728', 'obs': '#1f77b4', 'sim': '#d62728'}
+
+    for src in sources:
+        subset = df[df['source'] == src] if 'source' in df.columns else df
+        color = colors.get(src, None)
+        if 'source' not in df.columns:
+            ax.plot(subset['date'], subset['value'], label=src, color=color, linewidth=1.2)
+        else:
+            ax.plot(subset['date'], subset['value'], label=src, color=color, linewidth=1.2)
+
+    ax.set_xlabel(x_label)
+    ax.set_ylabel(y_label)
+    if show_legend:
+        ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    fig.autofmt_xdate()
+    plt.tight_layout()
+
+    return fig
+
+
+def plot_fdc(data, exceedance_thresholds=None,
+             x_label="% of time flow is equaled or exceeded",
+             y_label="Q [m3/s]", epsilon_value=0.01, show_legend=True):
+    """
+    Plot flow duration curve.
+
+    Matches R: plot_fdc(data, exceedance_thresholds, x_label, y_label, epsilon_value, show_legend)
+
+    Parameters
+    ----------
+    data : DataFrame
+        Must have columns: source, date, value, period.
+    exceedance_thresholds : list, optional
+        Vertical threshold lines (e.g., [20, 70]).
+    x_label : str
         X-axis label.
-    ylabel : str
+    y_label : str
         Y-axis label.
-    sim_label : str
-        Label for simulated data line.
-    obs_label : str
-        Label for observed data points.
-    figsize : tuple
-        Figure size (width, height).
-    style : str
-        Matplotlib style name.
-    save_path : str or Path, optional
-        Path to save the figure.
+    epsilon_value : float
+        Small value for log transform. Default: 0.01.
+    show_legend : bool
+        Show legend. Default: True.
 
     Returns
     -------
     Figure
         Matplotlib figure object.
     """
-    plt.style.use(style)
+    df = _prepare_data(data)
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("data must be a DataFrame")
 
-    sim = np.asarray(simulated, dtype=float)
-    obs = np.asarray(observed, dtype=float)
+    fig, ax = plt.subplots(figsize=(10, 6))
 
-    if dates is not None:
-        dates = pd.to_datetime(dates)
-        x = dates
-    else:
-        x = np.arange(len(sim))
+    sources = df['source'].unique() if 'source' in df.columns else ['observed', 'simulated']
+    periods = df['period'].unique() if 'period' in df.columns else [None]
+    colors = {'observed': '#1f77b4', 'simulated': '#d62728', 'obs': '#1f77b4', 'sim': '#d62728'}
 
-    fig, ax = plt.subplots(figsize=figsize)
+    for period in periods:
+        for src in sources:
+            subset = df[df['source'] == src]
+            if period is not None and 'period' in df.columns:
+                subset = subset[subset['period'] == period]
 
-    ax.plot(x, sim, label=sim_label, color='blue', linewidth=1.5, alpha=0.8)
-    ax.scatter(x, obs, label=obs_label, color='red', s=10, alpha=0.6, zorder=3)
+            values = subset['value'].values
+            values = values[~np.isnan(values)]
+            if len(values) == 0:
+                continue
 
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel(ylabel)
+            sorted_vals = np.sort(values)[::-1]
+            n = len(sorted_vals)
+            ep = np.arange(1, n + 1) / (n + 1) * 100
 
-    if title:
-        ax.set_title(title)
+            label = src if period is None else f"{src} ({period})"
+            color = colors.get(src, None)
+            ax.plot(ep, sorted_vals + epsilon_value, label=label, color=color, linewidth=1.2)
 
-    ax.legend(loc='upper right')
+    ax.set_xlabel(x_label)
+    ax.set_ylabel(y_label)
+    ax.set_yscale('log')
+    if show_legend:
+        ax.legend(loc='upper right')
     ax.grid(True, alpha=0.3)
 
-    if dates is not None:
-        ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
-        fig.autofmt_xdate()
+    if exceedance_thresholds:
+        for thr in exceedance_thresholds:
+            ax.axvline(x=thr, color='gray', linestyle=':', alpha=0.5)
 
     plt.tight_layout()
-
-    if save_path:
-        fig.savefig(save_path, dpi=300, bbox_inches='tight')
-
     return fig
 
 
-def plot_fdc(simulated, observed, title=None,
-             sim_label='Simulated', obs_label='Observed',
-             figsize=(10, 6), style='default',
-             log_y=True, save_path=None):
+def plot_mean_annual_cycle(data, water_year=False, water_year_start=None,
+                           x_label="Month", y_label="Q [m3/s]", show_legend=True):
     """
-    Plot flow duration curve (FDC) by evaluation periods.
+    Plot mean annual cycle.
+
+    Matches R: plot_mean_annual_cycle(data, water_year, water_year_start, x_label, y_label, show_legend)
 
     Parameters
     ----------
-    simulated : array-like
-        Simulated streamflow values.
-    observed : array-like
-        Observed streamflow values.
-    title : str, optional
-        Plot title.
-    sim_label : str
-        Label for simulated FDC.
-    obs_label : str
-        Label for observed FDC.
-    figsize : tuple
-        Figure size (width, height).
-    style : str
-        Matplotlib style name.
-    log_y : bool
-        Whether to use logarithmic y-axis.
-    save_path : str or Path, optional
-        Path to save the figure.
+    data : DataFrame
+        Must have columns: source, period, month, value.
+    water_year : bool
+        Use water year ordering. Default: False.
+    water_year_start : int, optional
+        Month when water year starts.
+    x_label : str
+        X-axis label.
+    y_label : str
+        Y-axis label.
+    show_legend : bool
+        Show legend. Default: True.
 
     Returns
     -------
     Figure
         Matplotlib figure object.
     """
-    plt.style.use(style)
-
-    sim = np.asarray(simulated, dtype=float)
-    obs = np.asarray(observed, dtype=float)
-
-    exc_sim, fdc_sim = flow_duration_curve(sim)
-    exc_obs, fdc_obs = flow_duration_curve(obs)
-
-    fig, ax = plt.subplots(figsize=figsize)
-
-    ax.plot(exc_sim, fdc_sim, label=sim_label, color='blue', linewidth=1.5)
-    ax.plot(exc_obs, fdc_obs, label=obs_label, color='red', linewidth=1.5, linestyle='--')
-
-    ax.set_xlabel('Exceedance Probability (%)')
-    ax.set_ylabel('Streamflow')
-
-    if title:
-        ax.set_title(title)
-
-    if log_y:
-        ax.set_yscale('log')
-
-    ax.legend(loc='upper right')
-    ax.grid(True, alpha=0.3)
-
-    ax.axvline(x=20, color='gray', linestyle=':', alpha=0.5, linewidth=0.8)
-    ax.axvline(x=70, color='gray', linestyle=':', alpha=0.5, linewidth=0.8)
-
-    ax.text(10, ax.get_ylim()[1] * 0.9, 'High flows', ha='center', fontsize=9, color='gray')
-    ax.text(45, ax.get_ylim()[1] * 0.9, 'Mid flows', ha='center', fontsize=9, color='gray')
-    ax.text(85, ax.get_ylim()[1] * 0.9, 'Low flows', ha='center', fontsize=9, color='gray')
-
-    plt.tight_layout()
-
-    if save_path:
-        fig.savefig(save_path, dpi=300, bbox_inches='tight')
-
-    return fig
-
-
-def plot_mean_annual_cycle(simulated, observed, dates=None, title=None,
-                           sim_label='Simulated', obs_label='Observed',
-                           figsize=(10, 6), style='default',
-                           error_bars=True, save_path=None):
-    """
-    Plot mean annual cycle by evaluation periods.
-
-    Parameters
-    ----------
-    simulated : array-like or DataFrame
-        Simulated streamflow values. If DataFrame with 'date' column,
-        extracts monthly means automatically.
-    observed : array-like or DataFrame
-        Observed streamflow values.
-    dates : array-like, optional
-        Date values. If None and inputs are DataFrames with 'date' column,
-        uses those dates.
-    title : str, optional
-        Plot title.
-    sim_label : str
-        Label for simulated data.
-    obs_label : str
-        Label for observed data.
-    figsize : tuple
-        Figure size (width, height).
-    style : str
-        Matplotlib style name.
-    error_bars : bool
-        Whether to show error bars (std).
-    save_path : str or Path, optional
-        Path to save the figure.
-
-    Returns
-    -------
-    Figure
-        Matplotlib figure object.
-    """
-    plt.style.use(style)
+    df = _prepare_data(data)
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("data must be a DataFrame")
 
     months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
               'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-    x = np.arange(1, 13)
 
-    def compute_monthly_stats(values, date_index):
-        df = pd.DataFrame({'date': pd.to_datetime(date_index), 'value': values})
-        df['month'] = df['date'].dt.month
-        monthly = df.groupby('month')['value'].agg(['mean', 'std', 'count'])
-        return monthly.reindex(range(1, 13))
-
-    if isinstance(simulated, pd.DataFrame) and 'date' in simulated.columns:
-        date_col = 'date'
-        flow_col = 'flow' if 'flow' in simulated.columns else simulated.select_dtypes(include=[np.number]).columns[0]
-        sim_stats = compute_monthly_stats(simulated[flow_col].values, simulated[date_col].values)
-    elif dates is not None:
-        sim_stats = compute_monthly_stats(simulated, dates)
+    if water_year and water_year_start is not None:
+        month_order = list(range(water_year_start, 13)) + list(range(1, water_year_start))
+        month_labels = [months[m - 1] for m in month_order]
     else:
-        sim_stats = pd.DataFrame({'mean': simulated, 'std': 0, 'count': 1}, index=x)
+        month_order = list(range(1, 13))
+        month_labels = months
 
-    if isinstance(observed, pd.DataFrame) and 'date' in observed.columns:
-        date_col = 'date'
-        flow_col = 'flow' if 'flow' in observed.columns else observed.select_dtypes(include=[np.number]).columns[0]
-        obs_stats = compute_monthly_stats(observed[flow_col].values, observed[date_col].values)
-    elif dates is not None:
-        obs_stats = compute_monthly_stats(observed, dates)
-    else:
-        obs_stats = pd.DataFrame({'mean': observed, 'std': 0, 'count': 1}, index=x)
+    fig, ax = plt.subplots(figsize=(10, 6))
 
-    fig, ax = plt.subplots(figsize=figsize)
+    sources = df['source'].unique() if 'source' in df.columns else ['observed', 'simulated']
+    periods = df['period'].unique() if 'period' in df.columns else [None]
+    colors = {'observed': '#1f77b4', 'simulated': '#d62728', 'obs': '#1f77b4', 'sim': '#d62728'}
 
-    width = 0.35
-    ax.bar(x - width / 2, sim_stats['mean'], width, label=sim_label,
-           color='steelblue', alpha=0.8, edgecolor='white')
-    ax.bar(x + width / 2, obs_stats['mean'], width, label=obs_label,
-           color='coral', alpha=0.8, edgecolor='white')
+    for period in periods:
+        for src in sources:
+            subset = df[df['source'] == src]
+            if period is not None and 'period' in df.columns:
+                subset = subset[subset['period'] == period]
 
-    if error_bars:
-        ax.errorbar(x - width / 2, sim_stats['mean'], yerr=sim_stats['std'],
-                    fmt='none', color='steelblue', capsize=3, alpha=0.6)
-        ax.errorbar(x + width / 2, obs_stats['mean'], yerr=obs_stats['std'],
-                    fmt='none', color='coral', capsize=3, alpha=0.6)
+            if 'month' in subset.columns:
+                monthly = subset.groupby('month')['value'].mean()
+                x_vals = [month_order.index(m) if m in month_order else -1 for m in monthly.index]
+                y_vals = [monthly.get(m, np.nan) for m in month_order]
+            else:
+                x_vals = list(range(12))
+                y_vals = subset['value'].values[:12]
 
-    ax.set_xticks(x)
-    ax.set_xticklabels(months)
-    ax.set_xlabel('Month')
-    ax.set_ylabel('Mean Streamflow')
+            label = src if period is None else f"{src} ({period})"
+            color = colors.get(src, None)
+            ax.plot(x_vals, y_vals, label=label, color=color, linewidth=1.5, marker='o', markersize=4)
 
-    if title:
-        ax.set_title(title)
-
-    ax.legend(loc='upper right')
-    ax.grid(True, alpha=0.3, axis='y')
-
+    ax.set_xticks(range(12))
+    ax.set_xticklabels(month_labels)
+    ax.set_xlabel(x_label)
+    ax.set_ylabel(y_label)
+    if show_legend:
+        ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
     plt.tight_layout()
-
-    if save_path:
-        fig.savefig(save_path, dpi=300, bbox_inches='tight')
 
     return fig

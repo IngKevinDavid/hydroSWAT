@@ -35,7 +35,6 @@ dependencies = [
     "rasterio>=1.2",
     "rasterstats>=0.16",
     "shapely>=1.8",
-    "pymoo>=0.6",
     "joblib>=1.1",
     "tqdm>=4.60",
 ]

@@ -451,23 +451,22 @@ def _parse_fixed_width_output(filepath, col_widths, col_names, skip_rows=9):
 
 
 def _add_date_column(df, output_start_date, time_step="daily"):
-    """Add a date column to SWAT output DataFrame based on MON and start date."""
-    if output_start_date is None:
+    """Generate MON dates as sequence from output_start_date."""
+    if output_start_date is None or 'MON' not in df.columns:
         return df
 
     start = pd.to_datetime(output_start_date)
-    dates = []
-    for _, row in df.iterrows():
-        mon = row.get('MON', 1)
-        if mon <= 12:
-            if time_step == "daily":
-                dates.append(start + pd.DateOffset(months=int(mon) - 1))
-            else:
-                dates.append(start + pd.DateOffset(months=int(mon) - 1))
-        else:
-            dates.append(start + pd.DateOffset(years=int(mon) - 12))
+    n = len(df)
+
+    if time_step == "daily":
+        dates = pd.date_range(start=start, periods=n, freq='D')
+    elif time_step == "monthly":
+        dates = pd.date_range(start=start, periods=n, freq='MS')
+    else:
+        dates = pd.date_range(start=start, periods=n, freq='YS')
+
     df = df.copy()
-    df['date'] = dates
+    df['MON'] = dates
     return df
 
 

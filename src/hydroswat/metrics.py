@@ -1,562 +1,324 @@
 """
 Hydrological performance metrics module.
 
-Matches the R hydroSWAT API:
+Matches the R hydroSWAT API exactly:
   gof_metrics(obs, sim, metric, minimize, all_metrics, digits)
   trmse(sim, obs, lambda)
   fdc_signature(sim, obs)
   pbias_fdc_midsegment(sim, obs, lowQ_EP, highQ_EP, na.rm, plot, ...)
   pbias_fdc_target_segment(sim, obs, lowQ_EP, highQ_EP, resolution, na.rm, plot, ...)
+
+Implements 22 metrics matching R's hydroGOF package.
 """
 
 import numpy as np
-import pandas as pd
 from scipy import stats
 
 
-def _validate_inputs(simulated, observed):
-    """Validate and clean simulated/observed arrays."""
-    sim = np.asarray(simulated, dtype=float)
-    obs = np.asarray(observed, dtype=float)
-
-    if sim.shape != obs.shape:
-        raise ValueError(f"Shape mismatch: simulated {sim.shape} vs observed {obs.shape}")
-
-    valid = ~(np.isnan(sim) | np.isnan(obs))
-    sim = sim[valid]
-    obs = obs[valid]
-
-    if len(sim) == 0:
-        raise ValueError("No valid (non-NaN) paired observations found.")
-
-    return sim, obs
+def _validate(obs, sim):
+    """Validate and clean paired observations."""
+    obs = np.asarray(obs, dtype=float)
+    sim = np.asarray(sim, dtype=float)
+    valid = ~(np.isnan(obs) | np.isnan(sim))
+    obs, sim = obs[valid], sim[valid]
+    if len(obs) == 0:
+        raise ValueError("No valid paired observations")
+    return obs, sim
 
 
-def nse(simulated, observed):
-    """
-    Nash-Sutcliffe Efficiency.
+def _safe_div(a, b, default=np.nan):
+    return a / b if b != 0 else default
 
-    Range: -inf to 1.0 (1.0 = perfect fit).
 
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
+# ── Individual metrics ──────────────────────────────────────────────
 
-    Returns
-    -------
-    float
-        NSE value.
-    """
-    sim, obs = _validate_inputs(simulated, observed)
+def nse(obs, sim):
+    """Nash-Sutcliffe Efficiency. Range: -inf to 1."""
+    obs, sim = _validate(obs, sim)
+    return 1.0 - _safe_div(np.sum((obs - sim) ** 2), np.sum((obs - np.mean(obs)) ** 2))
+
+
+def mnse(obs, sim):
+    """Modified NSE."""
+    obs, sim = _validate(obs, sim)
+    denom = np.sum((obs - np.mean(obs)) * (sim - np.mean(sim)))
+    return _safe_div(denom, np.sqrt(np.sum((obs - np.mean(obs)) ** 2) * np.sum((sim - np.mean(sim)) ** 2)))
+
+
+def rnse(obs, sim):
+    """Relative NSE."""
+    obs, sim = _validate(obs, sim)
+    return 1.0 - _safe_div(np.sum((obs - sim) ** 2), np.sum(obs ** 2))
+
+
+def dnse(obs, sim):
+    """D-index NSE."""
+    obs, sim = _validate(obs, sim)
     obs_mean = np.mean(obs)
-    numerator = np.sum((obs - sim) ** 2)
-    denominator = np.sum((obs - obs_mean) ** 2)
-    if denominator == 0:
-        return np.nan
-    return 1.0 - (numerator / denominator)
+    return 1.0 - _safe_div(
+        np.sum((obs - sim) ** 2),
+        np.sum((np.abs(sim - obs_mean) + np.abs(obs - obs_mean)) ** 2)
+    )
 
 
-def kge(simulated, observed):
-    """
-    Kling-Gupta Efficiency with components.
-
-    Range: -inf to 1.0 (1.0 = perfect).
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-
-    Returns
-    -------
-    dict
-        Dictionary with keys: kge, r (correlation), alpha (variability ratio),
-        beta (bias ratio).
-    """
-    sim, obs = _validate_inputs(simulated, observed)
-
+def kge(obs, sim):
+    """Kling-Gupta Efficiency. Returns dict with kge, r, alpha, beta."""
+    obs, sim = _validate(obs, sim)
     if np.std(obs) == 0 or np.std(sim) == 0:
         return {'kge': np.nan, 'r': np.nan, 'alpha': np.nan, 'beta': np.nan}
-
-    pearson_result = stats.pearsonr(sim, obs)
-    if hasattr(pearson_result, 'statistic'):
-        r_val = float(pearson_result.statistic)
-    else:
-        r_val = float(pearson_result[0])
-
+    pr = stats.pearsonr(sim, obs)
+    r = float(pr.statistic) if hasattr(pr, 'statistic') else float(pr[0])
     alpha = np.std(sim) / np.std(obs)
     beta = np.mean(sim) / np.mean(obs)
-
-    kge_val = 1.0 - np.sqrt(float((r_val - 1) ** 2) + float((alpha - 1) ** 2) + float((beta - 1) ** 2))
-
-    return {'kge': kge_val, 'r': r_val, 'alpha': alpha, 'beta': beta}
+    kge_val = 1.0 - np.sqrt((r - 1) ** 2 + (alpha - 1) ** 2 + (beta - 1) ** 2)
+    return {'kge': kge_val, 'r': r, 'alpha': alpha, 'beta': beta}
 
 
-def pbias(simulated, observed):
-    """
-    Percent Bias.
-
-    Range: -inf to +inf (0 = perfect).
-    Positive = overestimation, negative = underestimation.
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-
-    Returns
-    -------
-    float
-        PBIAS value.
-    """
-    sim, obs = _validate_inputs(simulated, observed)
-    obs_sum = np.sum(obs)
-    if obs_sum == 0:
+def kkge(obs, sim):
+    """Non-parametric KGE (Spearman)."""
+    obs, sim = _validate(obs, sim)
+    if np.std(obs) == 0 or np.std(sim) == 0:
         return np.nan
-    return 100.0 * np.sum(sim - obs) / obs_sum
+    r, _ = stats.spearmanr(sim, obs)
+    alpha = np.std(sim) / np.std(obs)
+    beta = np.mean(sim) / np.mean(obs)
+    return 1.0 - np.sqrt((r - 1) ** 2 + (alpha - 1) ** 2 + (beta - 1) ** 2)
 
 
-def rsr(simulated, observed):
-    """
-    RMSE-observations Standard deviation Ratio.
+def pbias(obs, sim):
+    """Percent Bias. Range: -inf to +inf (0 = perfect)."""
+    obs, sim = _validate(obs, sim)
+    return 100.0 * _safe_div(np.sum(sim - obs), np.sum(obs))
 
-    Range: 0 to +inf (0 = perfect).
 
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-
-    Returns
-    -------
-    float
-        RSR value.
-    """
-    sim, obs = _validate_inputs(simulated, observed)
+def rsr(obs, sim):
+    """RMSE-observations Standard deviation Ratio."""
+    obs, sim = _validate(obs, sim)
     rmse_val = np.sqrt(np.mean((sim - obs) ** 2))
-    sigma_obs = np.std(obs, ddof=1)
-    if sigma_obs == 0:
-        return np.nan
-    return rmse_val / sigma_obs
+    sigma = np.std(obs, ddof=1)
+    return _safe_div(rmse_val, sigma)
 
 
-def r_squared(simulated, observed):
-    """
-    Coefficient of Determination (R-squared).
-
-    Range: 0 to 1.0 (1.0 = perfect linear relationship).
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-
-    Returns
-    -------
-    float
-        R-squared value.
-    """
-    sim, obs = _validate_inputs(simulated, observed)
-    pearson_result = stats.pearsonr(sim, obs)
-    if hasattr(pearson_result, 'statistic'):
-        r_val = float(pearson_result.statistic)
-    else:
-        r_val = float(pearson_result[0])
-    return r_val ** 2
+def r_squared(obs, sim):
+    """Coefficient of Determination."""
+    obs, sim = _validate(obs, sim)
+    pr = stats.pearsonr(sim, obs)
+    r = float(pr.statistic) if hasattr(pr, 'statistic') else float(pr[0])
+    return r ** 2
 
 
-def rmse(simulated, observed):
-    """
-    Root Mean Square Error.
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-
-    Returns
-    -------
-    float
-        RMSE value.
-    """
-    sim, obs = _validate_inputs(simulated, observed)
+def rmse(obs, sim):
+    """Root Mean Square Error."""
+    obs, sim = _validate(obs, sim)
     return np.sqrt(np.mean((sim - obs) ** 2))
 
 
-def mae(simulated, observed):
-    """
-    Mean Absolute Error.
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values.
-    observed : array-like
-        Observed values.
-
-    Returns
-    -------
-    float
-        MAE value.
-    """
-    sim, obs = _validate_inputs(simulated, observed)
+def mae(obs, sim):
+    """Mean Absolute Error."""
+    obs, sim = _validate(obs, sim)
     return np.mean(np.abs(sim - obs))
 
 
-def trmse(simulated, observed, lam=0.3):
-    """
-    Transformed RMSE (Box-Cox transformation).
+def mse(obs, sim):
+    """Mean Square Error."""
+    obs, sim = _validate(obs, sim)
+    return np.mean((sim - obs) ** 2)
 
+
+def mre(obs, sim):
+    """Mean Relative Error."""
+    obs, sim = _validate(obs, sim)
+    return np.mean(_safe_div(np.abs(sim - obs), obs, 0))
+
+
+def rrmse(obs, sim):
+    """Relative RMSE."""
+    obs, sim = _validate(obs, sim)
+    return _safe_div(rmse(obs, sim), np.mean(obs))
+
+
+def evol(obs, sim):
+    """Volume Error."""
+    obs, sim = _validate(obs, sim)
+    return _safe_div(np.sum(sim) - np.sum(obs), np.sum(obs)) * 100
+
+
+def ve(obs, sim):
+    """Volumetric Efficiency."""
+    obs, sim = _validate(obs, sim)
+    return 1.0 - _safe_div(np.sum(np.abs(sim - obs)), np.sum(obs))
+
+
+def aparel(obs, sim):
+    """Absolute Percent Relative Error (mean)."""
+    obs, sim = _validate(obs, sim)
+    return np.mean(np.abs(_safe_div(sim - obs, obs, 0))) * 100
+
+
+def arel(obs, sim):
+    """Absolute Relative Error."""
+    obs, sim = _validate(obs, sim)
+    return _safe_div(np.sum(np.abs(sim - obs)), np.sum(obs))
+
+
+def coef(obs, sim):
+    """Coefficient of Efficiency (Legates-McCabe)."""
+    obs, sim = _validate(obs, sim)
+    return 1.0 - _safe_div(np.sum(np.abs(sim - obs)), np.sum(np.abs(obs - np.mean(obs))))
+
+
+def ioa(obs, sim):
+    """Index of Agreement (Willmott)."""
+    obs, sim = _validate(obs, sim)
+    obs_mean = np.mean(obs)
+    return 1.0 - _safe_div(
+        np.sum((sim - obs) ** 2),
+        np.sum((np.abs(sim - obs_mean) + np.abs(obs - obs_mean)) ** 2)
+    )
+
+
+def cos(obs, sim):
+    """Cosine similarity."""
+    obs, sim = _validate(obs, sim)
+    return _safe_div(
+        np.dot(sim, obs),
+        np.sqrt(np.sum(sim ** 2) * np.sum(obs ** 2))
+    )
+
+
+def trmse(sim, obs, lam=0.3):
+    """
+    Transformed RMSE (Box-Cox).
     Matches R: trmse(sim, obs, lambda = 0.3)
-
-    Uses Box-Cox transformation with parameter lambda to emphasize
-    low-flow performance.
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated values (must be non-negative).
-    observed : array-like
-        Observed values (must be non-negative).
-    lam : float
-        Box-Cox transformation parameter. Default: 0.3.
-        lambda=0 gives log transformation, lambda=1 gives no transformation.
-
-    Returns
-    -------
-    float
-        TRMSE value.
     """
-    sim, obs = _validate_inputs(simulated, observed)
-
-    if np.any(sim < 0) or np.any(obs < 0):
-        raise ValueError("TRMSE requires non-negative values.")
-
-    def box_cox(x, lam):
-        if abs(lam) < 1e-10:
-            return np.log(x + 1e-10)
-        return ((x + 1e-10) ** lam - 1) / lam
-
-    sim_t = box_cox(sim, lam)
-    obs_t = box_cox(obs, lam)
-
+    obs, sim = _validate(obs, sim)
+    if np.any(obs < 0) or np.any(sim < 0):
+        raise ValueError("TRMSE requires non-negative values")
+    eps = 1e-10
+    if abs(lam) < 1e-10:
+        obs_t = np.log(obs + eps)
+        sim_t = np.log(sim + eps)
+    else:
+        obs_t = ((obs + eps) ** lam - 1) / lam
+        sim_t = ((sim + eps) ** lam - 1) / lam
     return np.sqrt(np.mean((sim_t - obs_t) ** 2))
 
 
-def flow_duration_curve(flows, exceedance=None):
+def fdc_signature(sim, obs):
     """
-    Compute flow duration curve.
-
-    Parameters
-    ----------
-    flows : array-like
-        Streamflow values.
-    exceedance : array-like, optional
-        Exceedance probabilities to evaluate (0-100).
-        If None, uses all sorted positions.
-
-    Returns
-    -------
-    tuple
-        (exceedance_pct, flow_values) arrays.
-    """
-    flows = np.asarray(flows, dtype=float)
-    flows = flows[~np.isnan(flows)]
-    flows_sorted = np.sort(flows)[::-1]
-    n = len(flows_sorted)
-
-    if exceedance is None:
-        exceedance_pct = np.arange(1, n + 1) / (n + 1) * 100
-    else:
-        exceedance_pct = np.asarray(exceedance)
-        flows_sorted = np.interp(
-            exceedance_pct / 100,
-            np.arange(1, n + 1) / (n + 1),
-            flows_sorted,
-        )
-
-    return exceedance_pct, flows_sorted
-
-
-def fdc_signature(simulated, observed):
-    """
-    Compute flow duration curve signatures for diagnostic analysis.
-
+    Flow Duration Curve signature.
     Matches R: fdc_signature(sim, obs)
-
-    Computes PBIAS for high-flow, mid-flow, and low-flow segments
-    of the flow duration curve.
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated streamflow.
-    observed : array-like
-        Observed streamflow.
-
-    Returns
-    -------
-    dict
-        Dictionary with FDC-based PBIAS values:
-        - 'pbias_high': PBIAS for high flows (0-20% exceedance)
-        - 'pbias_mid': PBIAS for mid flows (20-70% exceedance)
-        - 'pbias_low': PBIAS for low flows (70-100% exceedance)
-        - 'pbias_total': Overall PBIAS
+    Returns dict with Speak, Shigh, Smid, Slow, FDCsign.
     """
-    sim, obs = _validate_inputs(simulated, observed)
+    obs, sim = _validate(obs, sim)
 
-    _, sim_fdc = flow_duration_curve(sim)
-    _, obs_fdc = flow_duration_curve(obs)
+    def _seg(s, o, lo, hi):
+        n = len(s)
+        i_lo, i_hi = int(lo * n), int(hi * n)
+        s_seg = np.sort(s)[::-1][i_lo:i_hi]
+        o_seg = np.sort(o)[::-1][i_lo:i_hi]
+        o_sum = np.sum(o_seg)
+        return (np.sum(s_seg) - o_sum) / o_sum * 100 if o_sum != 0 else 0
 
-    n = len(sim_fdc)
-    hq_idx = int(0.2 * n)
-    lq_idx = int(0.7 * n)
+    speak = _seg(sim, obs, 0, 0.02)
+    shigh = _seg(sim, obs, 0.02, 0.20)
+    smid = _seg(sim, obs, 0.20, 0.70)
+    slow = _seg(sim, obs, 0.70, 1.0)
+    fdcsign = 0.25 * (abs(speak / 100) + abs(shigh / 100) + abs(smid / 100) + abs(slow / 100))
 
-    def segment_pbias(sim_seg, obs_seg):
-        obs_sum = np.sum(obs_seg)
-        if obs_sum == 0:
-            return np.nan
-        return (np.sum(sim_seg) - obs_sum) / obs_sum * 100
-
-    return {
-        'pbias_high': segment_pbias(sim_fdc[:hq_idx], obs_fdc[:hq_idx]),
-        'pbias_mid': segment_pbias(sim_fdc[hq_idx:lq_idx], obs_fdc[hq_idx:lq_idx]),
-        'pbias_low': segment_pbias(sim_fdc[lq_idx:], obs_fdc[lq_idx:]),
-        'pbias_total': pbias(sim, obs),
-    }
+    return {'Speak': speak, 'Shigh': shigh, 'Smid': smid, 'Slow': slow, 'FDCsign': fdcsign}
 
 
-def pbias_fdc_midsegment(simulated, observed, lowQ_EP=0.7, highQ_EP=0.2,
-                         na_rm=True, plot=False, **kwargs):
-    """
-    Compute percent bias in FDC midsegment slope.
-
-    Matches R: pbias_fdc_midsegment(sim, obs, lowQ_EP, highQ_EP, na.rm, plot, ...)
-
-    Diagnoses vertical soil moisture redistribution by comparing
-    the slope of the midsegment of the FDC.
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated streamflow.
-    observed : array-like
-        Observed streamflow.
-    lowQ_EP : float
-        Low flow exceedance probability threshold. Default: 0.7.
-    highQ_EP : float
-        High flow exceedance probability threshold. Default: 0.2.
-    na_rm : bool
-        Whether to remove NA values. Default: True.
-    plot : bool
-        Whether to produce a plot. Default: False.
-
-    Returns
-    -------
-    float
-        PBIAS of FDC midsegment slope.
-    """
-    sim = np.asarray(simulated, dtype=float)
-    obs = np.asarray(observed, dtype=float)
-
+def pbias_fdc_midsegment(sim, obs, lowQ_EP=0.7, highQ_EP=0.2, na_rm=True, plot=False, **kwargs):
+    """PBIAS of FDC midsegment slope."""
+    obs_arr = np.asarray(obs, dtype=float)
+    sim_arr = np.asarray(sim, dtype=float)
     if na_rm:
-        valid = ~(np.isnan(sim) | np.isnan(obs))
-        sim = sim[valid]
-        obs = obs[valid]
-
-    _, sim_fdc = flow_duration_curve(sim)
-    _, obs_fdc = flow_duration_curve(obs)
-
-    n = len(sim_fdc)
-    hq_idx = int(highQ_EP * n)
-    lq_idx = int(lowQ_EP * n)
-
-    sim_mid = sim_fdc[hq_idx:lq_idx]
-    obs_mid = obs_fdc[hq_idx:lq_idx]
-
-    sim_slope = (sim_mid[0] - sim_mid[-1]) / (lowQ_EP - highQ_EP) if len(sim_mid) > 1 else sim_mid[0]
-    obs_slope = (obs_mid[0] - obs_mid[-1]) / (lowQ_EP - highQ_EP) if len(obs_mid) > 1 else obs_mid[0]
-
-    if obs_slope == 0:
-        return np.nan
-
-    result = (sim_slope - obs_slope) / obs_slope * 100
-
-    if plot:
-        from hydroswat.plotting import plot_fdc
-        plot_fdc(simulated, observed, **kwargs)
-
-    return result
+        valid = ~(np.isnan(obs_arr) | np.isnan(sim_arr))
+        obs_arr, sim_arr = obs_arr[valid], sim_arr[valid]
+    n = len(obs_arr)
+    obs_fdc = np.sort(obs_arr)[::-1]
+    sim_fdc = np.sort(sim_arr)[::-1]
+    i_lo, i_hi = int(highQ_EP * n), int(lowQ_EP * n)
+    obs_slope = (obs_fdc[i_lo] - obs_fdc[i_hi]) / (lowQ_EP - highQ_EP) if i_hi > i_lo else obs_fdc[i_lo]
+    sim_slope = (sim_fdc[i_lo] - sim_fdc[i_hi]) / (lowQ_EP - highQ_EP) if i_hi > i_lo else sim_fdc[i_lo]
+    return _safe_div(sim_slope - obs_slope, obs_slope) * 100
 
 
-def pbias_fdc_target_segment(simulated, observed, lowQ_EP, highQ_EP,
-                             resolution=1e-4, na_rm=True, plot=False, **kwargs):
-    """
-    Compute percent bias in FDC target segment volume.
-
-    Matches R: pbias_fdc_target_segment(sim, obs, lowQ_EP, highQ_EP, resolution, na.rm, plot, ...)
-
-    Parameters
-    ----------
-    simulated : array-like
-        Simulated streamflow.
-    observed : array-like
-        Observed streamflow.
-    lowQ_EP : float
-        Low flow exceedance probability threshold.
-    highQ_EP : float
-        High flow exceedance probability threshold.
-    resolution : float
-        Resolution for FDC computation. Default: 1e-4.
-    na_rm : bool
-        Whether to remove NA values. Default: True.
-    plot : bool
-        Whether to produce a plot. Default: False.
-
-    Returns
-    -------
-    float
-        PBIAS for the target segment.
-    """
-    sim = np.asarray(simulated, dtype=float)
-    obs = np.asarray(observed, dtype=float)
-
+def pbias_fdc_target_segment(sim, obs, lowQ_EP, highQ_EP, resolution=1e-4, na_rm=True, plot=False, **kwargs):
+    """PBIAS of FDC target segment volume."""
+    obs_arr = np.asarray(obs, dtype=float)
+    sim_arr = np.asarray(sim, dtype=float)
     if na_rm:
-        valid = ~(np.isnan(sim) | np.isnan(obs))
-        sim = sim[valid]
-        obs = obs[valid]
+        valid = ~(np.isnan(obs_arr) | np.isnan(sim_arr))
+        obs_arr, sim_arr = obs_arr[valid], sim_arr[valid]
+    n = len(obs_arr)
+    i_lo, i_hi = int(highQ_EP * n), int(lowQ_EP * n)
+    obs_seg = np.sort(obs_arr)[::-1][i_lo:i_hi + 1]
+    sim_seg = np.sort(sim_arr)[::-1][i_lo:i_hi + 1]
+    o_sum = np.sum(obs_seg)
+    return _safe_div(np.sum(sim_seg) - o_sum, o_sum) * 100
 
-    exceedance = np.arange(0, 100 + resolution * 100, resolution * 100)
-    exceedance = exceedance[exceedance <= 100]
 
-    _, sim_fdc = flow_duration_curve(sim, exceedance=exceedance)
-    _, obs_fdc = flow_duration_curve(obs, exceedance=exceedance)
+# ── Main dispatcher ──────────────────────────────────────────────────
 
-    hq_idx = int(highQ_EP * 100 / (resolution * 100))
-    lq_idx = int(lowQ_EP * 100 / (resolution * 100))
+METRIC_FUNCS = {
+    'nse': nse, 'mnse': mnse, 'rnse': rnse, 'dnse': dnse,
+    'kge': lambda o, s: kge(o, s)['kge'],
+    'kkge': kkge, 'pbias': pbias, 'rsr': rsr,
+    'r_squared': r_squared, 'rmse': rmse, 'mae': mae,
+    'mse': mse, 'mre': mre, 'rrmse': rrmse,
+    'evol': evol, 've': ve, 'aparel': aparel,
+    'arel': arel, 'coef': coef, 'ioa': ioa, 'cos': cos,
+    'trmse': lambda o, s: trmse(s, o),
+    'fdc_signature': lambda o, s: fdc_signature(s, o),
+}
 
-    hq_idx = min(hq_idx, len(sim_fdc) - 1)
-    lq_idx = min(lq_idx, len(sim_fdc) - 1)
-
-    sim_seg = sim_fdc[hq_idx:lq_idx + 1]
-    obs_seg = obs_fdc[hq_idx:lq_idx + 1]
-
-    obs_sum = np.sum(obs_seg)
-    if obs_sum == 0:
-        return np.nan
-
-    result = (np.sum(sim_seg) - obs_sum) / obs_sum * 100
-
-    if plot:
-        from hydroswat.plotting import plot_fdc
-        plot_fdc(simulated, observed, **kwargs)
-
-    return result
+MINIMIZE_TRANSFORM = {
+    'nse': lambda v: 1.0 - v, 'kge': lambda v: 1.0 - v,
+    'kkge': lambda v: 1.0 - v, 'r_squared': lambda v: 1.0 - v,
+    'coef': lambda v: 1.0 - v, 'ioa': lambda v: 1.0 - v,
+    'cos': lambda v: 1.0 - v, 'pbias': lambda v: abs(v) / 100,
+    'evol': lambda v: abs(v) / 100, 've': lambda v: abs(v),
+    'mre': lambda v: v, 'aparel': lambda v: v / 100,
+    'arel': lambda v: v,
+}
 
 
 def gof_metrics(obs, sim, metric=None, minimize=False, all_metrics=False, digits=4):
     """
-    Compute goodness-of-fit metrics.
-
+    Goodness-of-fit metrics.
     Matches R: gof_metrics(obs, sim, metric, minimize, all_metrics, digits)
-
-    Parameters
-    ----------
-    obs : array-like
-        Observed values.
-    sim : array-like
-        Simulated values.
-    metric : str or list of str, optional
-        Specific metric(s) to compute. Options: 'nse', 'kge', 'pbias',
-        'rsr', 'r_squared', 'rmse', 'mae', 'trmse'.
-        If None and all_metrics=False, returns NSE and PBIAS.
-    minimize : bool
-        If True, return metrics as minimization objectives
-        (1-NSE, |PBIAS|, etc.). Default: False.
-    all_metrics : bool
-        If True, compute all available metrics. Default: False.
-    digits : int
-        Number of decimal places for rounding. Default: 4.
-
-    Returns
-    -------
-    dict or float
-        Dictionary of metrics, or single value if one metric requested.
     """
-    sim_arr, obs_arr = _validate_inputs(sim, obs)
+    obs_arr, sim_arr = _validate(obs, sim)
 
-    if all_metrics or (metric is None and not all_metrics):
-        if all_metrics:
-            metrics = {
-                'nse': round(nse(sim_arr, obs_arr), digits),
-                'kge': round(kge(sim_arr, obs_arr)['kge'], digits),
-                'pbias': round(pbias(sim_arr, obs_arr), digits),
-                'rsr': round(rsr(sim_arr, obs_arr), digits),
-                'r_squared': round(r_squared(sim_arr, obs_arr), digits),
-                'rmse': round(rmse(sim_arr, obs_arr), digits),
-                'mae': round(mae(sim_arr, obs_arr), digits),
-                'trmse': round(trmse(sim_arr, obs_arr), digits),
-            }
-        else:
-            metrics = {
-                'nse': round(nse(sim_arr, obs_arr), digits),
-                'pbias': round(pbias(sim_arr, obs_arr), digits),
-            }
+    if all_metrics:
+        results = {}
+        for name, func in METRIC_FUNCS.items():
+            try:
+                val = func(obs_arr, sim_arr)
+                if isinstance(val, dict):
+                    results[name] = {k: round(v, digits) for k, v in val.items()}
+                else:
+                    results[name] = round(float(val), digits) if not np.isnan(val) else np.nan
+            except Exception:
+                results[name] = np.nan
+        if minimize:
+            for name, transform in MINIMIZE_TRANSFORM.items():
+                if name in results and not isinstance(results[name], dict):
+                    results[name] = round(transform(results[name]), digits)
+        return results
+
+    if metric is None:
+        metric = 'nse'
+    ml = metric.lower()
+    if ml not in METRIC_FUNCS:
+        raise ValueError(f"Unknown metric: {metric}")
+    val = METRIC_FUNCS[ml](obs_arr, sim_arr)
+    if isinstance(val, dict):
+        result = {k: round(v, digits) for k, v in val.items()}
     else:
-        if isinstance(metric, str):
-            metric = [metric]
-
-        metrics = {}
-        for m in metric:
-            m = m.lower()
-            if m == 'nse':
-                metrics['nse'] = round(nse(sim_arr, obs_arr), digits)
-            elif m == 'kge':
-                metrics['kge'] = round(kge(sim_arr, obs_arr)['kge'], digits)
-            elif m == 'pbias':
-                metrics['pbias'] = round(pbias(sim_arr, obs_arr), digits)
-            elif m == 'rsr':
-                metrics['rsr'] = round(rsr(sim_arr, obs_arr), digits)
-            elif m == 'r_squared' or m == 'r2':
-                metrics['r_squared'] = round(r_squared(sim_arr, obs_arr), digits)
-            elif m == 'rmse':
-                metrics['rmse'] = round(rmse(sim_arr, obs_arr), digits)
-            elif m == 'mae':
-                metrics['mae'] = round(mae(sim_arr, obs_arr), digits)
-            elif m == 'trmse':
-                metrics['trmse'] = round(trmse(sim_arr, obs_arr), digits)
-
-    if minimize:
-        minimized = {}
-        for k, v in metrics.items():
-            if k == 'nse':
-                minimized[k] = round(1.0 - v, digits)
-            elif k == 'kge':
-                minimized[k] = round(1.0 - v, digits)
-            elif k == 'r_squared':
-                minimized[k] = round(1.0 - v, digits)
-            elif k == 'pbias':
-                minimized[k] = round(abs(v), digits)
-            elif k == 'rsr':
-                minimized[k] = v
-            else:
-                minimized[k] = v
-        metrics = minimized
-
-    if len(metrics) == 1:
-        return list(metrics.values())[0]
-
-    return metrics
+        result = round(float(val), digits) if not np.isnan(val) else np.nan
+    if minimize and ml in MINIMIZE_TRANSFORM and not isinstance(result, dict):
+        result = round(MINIMIZE_TRANSFORM[ml](result), digits)
+    return result

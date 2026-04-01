@@ -31,7 +31,6 @@ from hydroswat.metrics import (
     fdc_signature,
     pbias_fdc_midsegment,
     pbias_fdc_target_segment,
-    flow_duration_curve,
 )
 from hydroswat.parameters import (
     get_swat_parameters,
@@ -86,7 +85,6 @@ __all__ = [
     "fdc_signature",
     "pbias_fdc_midsegment",
     "pbias_fdc_target_segment",
-    "flow_duration_curve",
     "get_swat_parameters",
     "change_parameter",
     "change_multiple_parameters",
