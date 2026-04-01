@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hydroswat"
+version = "0.1.0"
+description = "Python tools for hydrological modeling with SWAT: parallel I/O, sensitivity analysis, and multi-objective calibration"
+readme = "README.md"
+authors = [
+    {name = "Kevin David Condori Quispe", email = "ingekevindavid@gmail.com"}
+]
+maintainers = [
+    {name = "Kevin David Condori Quispe", email = "ingekevindavid@gmail.com"}
+]
+keywords = ["hydrology", "SWAT", "calibration", "NSGA-II", "water resources"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Hydrology",
+]
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.21",
+    "pandas>=1.4",
+    "scipy>=1.7",
+    "matplotlib>=3.5",
+    "seaborn>=0.11",
+    "geopandas>=0.10",
+    "rasterio>=1.2",
+    "rasterstats>=0.16",
+    "shapely>=1.8",
+    "pymoo>=0.6",
+    "joblib>=1.1",
+    "tqdm>=4.60",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "ruff>=0.1",
+]
+
+[project.urls]
+"Homepage" = "https://github.com/IngKevinDavid/hydroSWAT"
+"Bug Tracker" = "https://github.com/IngKevinDavid/hydroSWAT/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

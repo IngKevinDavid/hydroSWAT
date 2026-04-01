@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# R package files
+Meta/
+help/*.rdb
+help/*.rdx
+R/*.rdb
+R/*.rdx
+html/
+figures/
+*.html
+*.css
+INDEX
+MD5
+NAMESPACE
+DESCRIPTION
+
+# OS
+.DS_Store
+Thumbs.db
